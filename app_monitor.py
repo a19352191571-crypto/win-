@@ -1,13 +1,14 @@
 """Windows 按应用实时流量监控 (ETW + psutil + tkinter)
 需要管理员权限运行。 pip install psutil pywintrace
 """
+import csv
 import ctypes
 import sys
 import threading
 import time
 import tkinter as tk
 from collections import defaultdict
-from tkinter import ttk, messagebox
+from tkinter import filedialog, messagebox
 
 import psutil
 
@@ -99,27 +100,55 @@ class App:
         r.configure(bg=BG)
         r.geometry("+80+80")
 
+        # 顶栏: 红黄绿按钮 + 导出
+        bar = tk.Frame(r, bg=BG)
+        bar.pack(fill="x", padx=6, pady=(5, 2))
+        self.dots = tk.Canvas(bar, width=58, height=14, bg=BG, highlightthickness=0)
+        self.dots.pack(side="left")
+        for i, (color, cmd) in enumerate((("#ff5f57", self.close),
+                                          ("#febc2e", self.minimize),
+                                          ("#28c840", self.maximize))):
+            tag = f"d{i}"
+            self.dots.create_oval(2 + i * 19, 2, 14 + i * 19, 14, fill=color, outline="", tags=tag)
+            self.dots.tag_bind(tag, "<Button-1>", lambda e, c=cmd: c())
+        self.export_btn = tk.Label(bar, text="导出", bg="#333333", fg="#dddddd",
+                                   font=("Microsoft YaHei UI", 8), padx=6, cursor="hand2")
+        self.export_btn.pack(side="right")
+        self.export_btn.bind("<Button-1>", lambda e: self.export_csv())
+
         mono = ("Consolas", 9)
         self.head = tk.Label(r, bg=BG, fg="#ffffff", font=("Consolas", 10, "bold"), anchor="w")
-        self.rows = [tk.Label(r, bg=BG, fg="#cccccc", font=mono, anchor="w") for _ in range(TOP_N)]
-        self.foot = tk.Label(r, bg=BG, fg="#7ee787", font=("Consolas", 9, "bold"), anchor="w")
-        for w in [self.head, *self.rows, self.foot]:
-            w.pack(fill="x", padx=6, pady=0)
+        self.body = tk.Frame(r, bg=BG)
+        self.rows = [tk.Label(self.body, bg=BG, fg="#cccccc", font=mono, anchor="w") for _ in range(TOP_N)]
+        self.foot = tk.Label(self.body, bg=BG, fg="#7ee787", font=("Consolas", 9, "bold"), anchor="w")
+        self.head.pack(fill="x", padx=6)
+        self.body.pack(fill="x")
+        for w in [*self.rows, self.foot]:
+            w.pack(fill="x", padx=6)
 
-        # 拖动 + 右键菜单
-        menu = tk.Menu(r, tearoff=0)
-        menu.add_command(label="退出", command=r.destroy)
-        for w in [r, self.head, self.foot, *self.rows]:
+        # 拖动 (点击空白/文字处)
+        for w in [r, bar, self.head, self.body, self.foot, *self.rows]:
             w.bind("<ButtonPress-1>", self.start_drag)
             w.bind("<B1-Motion>", self.drag)
-            w.bind("<Button-3>", lambda e: menu.tk_popup(e.x_root, e.y_root))
 
         self.t0 = time.time()
         self.link = link_speed_mbps()
         self.names = {}
         self.last = {}
         self.last_t = time.time()
+        self.snapshot = {}
         self.tick()
+
+    # --- 窗口控制 ---
+    def close(self):
+        self.root.destroy()
+
+    def minimize(self):
+        self.body.pack_forget()
+
+    def maximize(self):
+        if not self.body.winfo_manager():
+            self.body.pack(fill="x")
 
     def start_drag(self, e):
         self.dx, self.dy = e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y()
@@ -127,12 +156,45 @@ class App:
     def drag(self, e):
         self.root.geometry(f"+{e.x_root - self.dx}+{e.y_root - self.dy}")
 
+    # --- 导出 ---
+    def export_csv(self):
+        with lock:
+            s, v = dict(sent), dict(recv)
+        agg = {}  # 应用名 -> [上传, 下载]
+        for pid in set(s) | set(v):
+            d = agg.setdefault(self.name_of(pid), [0, 0])
+            d[0] += s.get(pid, 0)
+            d[1] += v.get(pid, 0)
+        rows = sorted(agg.items(), key=lambda kv: kv[1][0] + kv[1][1], reverse=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        self.root.attributes("-topmost", False)
+        path = filedialog.asksaveasfilename(
+            parent=self.root, defaultextension=".csv", initialfile=f"流量明细_{stamp}.csv",
+            filetypes=[("CSV 文件", "*.csv")])
+        self.root.attributes("-topmost", True)
+        if not path:
+            return
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f)
+                w.writerow(["应用", "上传(字节)", "下载(字节)", "总计(字节)", "上传", "下载", "总计"])
+                for name, (u, d) in rows:
+                    w.writerow([name, u, d, u + d, fmt_size(u), fmt_size(d), fmt_size(u + d)])
+                tu, td = sum(x[0] for _, x in rows), sum(x[1] for _, x in rows)
+                w.writerow(["合计", tu, td, tu + td, fmt_size(tu), fmt_size(td), fmt_size(tu + td)])
+                w.writerow([])
+                w.writerow(["统计开始", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.t0))])
+                w.writerow(["导出时间", time.strftime("%Y-%m-%d %H:%M:%S")])
+            messagebox.showinfo("导出成功", f"已保存到:\n{path}", parent=self.root)
+        except Exception as e:
+            messagebox.showerror("导出失败", str(e), parent=self.root)
+
     def name_of(self, pid):
         if pid not in self.names:
             try:
                 self.names[pid] = psutil.Process(pid).name()
             except Exception:
-                self.names[pid] = "System" if pid in (0, 4) else "(已退出)"
+                self.names[pid] = "System" if pid in (0, 4) else f"(已退出 PID {pid})"
         return self.names[pid]
 
     def tick(self):
@@ -168,7 +230,6 @@ class App:
         el = int(now - self.t0)
         self.foot.config(text=f"总 {fmt_size(all_up + all_down)} ↑{fmt_size(all_up)} ↓{fmt_size(all_down)} {el // 3600:02d}:{el % 3600 // 60:02d}:{el % 60:02d}")
         self.root.after(1000, self.tick)
-
 
 
 def main():
