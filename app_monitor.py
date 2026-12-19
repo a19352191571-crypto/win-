@@ -85,34 +85,47 @@ def start_etw():
     return job
 
 
+TOP_N = 5  # 悬浮窗显示的应用数
+BG = "#1e1e1e"
+
+
 class App:
     def __init__(self):
         self.root = tk.Tk()
         r = self.root
-        r.title("应用流量监控")
-        r.geometry("720x480")
+        r.overrideredirect(True)           # 无边框
         r.attributes("-topmost", True)
+        r.attributes("-alpha", 0.78)       # 半透明
+        r.configure(bg=BG)
+        r.geometry("+80+80")
 
-        cols = ("name", "pid", "up", "down", "total")
-        heads = ("应用", "PID", "上传速度", "下载速度", "累计流量")
-        widths = (220, 70, 110, 110, 150)
-        self.tree = ttk.Treeview(r, columns=cols, show="headings")
-        for c, h, w in zip(cols, heads, widths):
-            self.tree.heading(c, text=h)
-            self.tree.column(c, width=w, anchor="w" if c == "name" else "e")
-        self.tree.pack(fill="both", expand=True)
+        mono = ("Consolas", 9)
+        self.head = tk.Label(r, bg=BG, fg="#ffffff", font=("Consolas", 10, "bold"), anchor="w")
+        self.rows = [tk.Label(r, bg=BG, fg="#cccccc", font=mono, anchor="w") for _ in range(TOP_N)]
+        self.foot = tk.Label(r, bg=BG, fg="#7ee787", font=("Consolas", 9, "bold"), anchor="w")
+        for w in [self.head, *self.rows, self.foot]:
+            w.pack(fill="x", padx=6, pady=0)
 
-        self.status = tk.Label(r, anchor="w", text="")
-        self.status.pack(fill="x")
-        self.total_label = tk.Label(r, anchor="w", fg="#0a6", font=("", 12, "bold"))
-        self.total_label.pack(fill="x")
+        # 拖动 + 右键菜单
+        menu = tk.Menu(r, tearoff=0)
+        menu.add_command(label="退出", command=r.destroy)
+        for w in [r, self.head, self.foot, *self.rows]:
+            w.bind("<ButtonPress-1>", self.start_drag)
+            w.bind("<B1-Motion>", self.drag)
+            w.bind("<Button-3>", lambda e: menu.tk_popup(e.x_root, e.y_root))
+
         self.t0 = time.time()
-
         self.link = link_speed_mbps()
         self.names = {}
-        self.last = {}  # pid -> (sent, recv)
+        self.last = {}
         self.last_t = time.time()
         self.tick()
+
+    def start_drag(self, e):
+        self.dx, self.dy = e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y()
+
+    def drag(self, e):
+        self.root.geometry(f"+{e.x_root - self.dx}+{e.y_root - self.dy}")
 
     def name_of(self, pid):
         if pid not in self.names:
@@ -128,34 +141,34 @@ class App:
         with lock:
             s, v = dict(sent), dict(recv)
         rows = []
+        tu = td = 0
         for pid in set(s) | set(v):
             ps, pr = s.get(pid, 0), v.get(pid, 0)
             ls, lr = self.last.get(pid, (ps, pr))
             up, down = (ps - ls) / dt, (pr - lr) / dt
-            rows.append((down + up, pid, up, down, ps + pr))
+            tu += up
+            td += down
+            rows.append((up + down, pid, up, down, ps + pr))
             self.last[pid] = (ps, pr)
         self.last_t = now
         rows.sort(reverse=True)
 
-        self.tree.delete(*self.tree.get_children())
-        tu = td = 0
-        for _, pid, up, down, tot in rows[:60]:
-            tu += up
-            td += down
-            self.tree.insert("", "end", values=(
-                self.name_of(pid), pid, fmt_speed(up), fmt_speed(down), fmt_size(tot)))
-        all_up, all_down = sum(s.values()), sum(v.values())
-        elapsed = int(now - self.t0)
-        self.total_label.config(text=(
-            f"  自打开起 {elapsed // 3600:02d}:{elapsed % 3600 // 60:02d}:{elapsed % 60:02d}  "
-            f"总流量 {fmt_size(all_up + all_down)}  (↑ {fmt_size(all_up)}  ↓ {fmt_size(all_down)})"))
+        pct = ""
         if self.link:
-            cap = self.link * 1e6 / 8  # 字节/秒
-            bw = f"   |   网卡带宽 {self.link} Mbps   占用 ↑ {tu / cap * 100:.1f}%  ↓ {td / cap * 100:.1f}%"
-        else:
-            bw = "   |   网卡带宽 未知"
-        self.status.config(text=f"  合计  ↑ {fmt_speed(tu)}   ↓ {fmt_speed(td)}" + bw)
+            cap = self.link * 1e6 / 8
+            pct = f" {(tu + td) / cap * 100:.0f}%/{self.link}M"
+        self.head.config(text=f"↑{fmt_speed(tu)} ↓{fmt_speed(td)}{pct}")
+        for i, lab in enumerate(self.rows):
+            if i < len(rows):
+                _, pid, up, down, tot = rows[i]
+                lab.config(text=f"{self.name_of(pid)[:14]:<14} ↑{fmt_speed(up):>9} ↓{fmt_speed(down):>9}")
+            else:
+                lab.config(text="")
+        all_up, all_down = sum(s.values()), sum(v.values())
+        el = int(now - self.t0)
+        self.foot.config(text=f"总 {fmt_size(all_up + all_down)} ↑{fmt_size(all_up)} ↓{fmt_size(all_down)} {el // 3600:02d}:{el % 3600 // 60:02d}:{el % 60:02d}")
         self.root.after(1000, self.tick)
+
 
 
 def main():
