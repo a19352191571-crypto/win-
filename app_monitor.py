@@ -132,6 +132,7 @@ class App:
             w.bind("<B1-Motion>", self.drag)
 
         self.t0 = time.time()
+        self.nic0 = psutil.net_io_counters()
         self.link = link_speed_mbps()
         self.names = {}
         self.last = {}
@@ -183,6 +184,10 @@ class App:
                 tu, td = sum(x[0] for _, x in rows), sum(x[1] for _, x in rows)
                 w.writerow(["合计", tu, td, tu + td, fmt_size(tu), fmt_size(td), fmt_size(tu + td)])
                 w.writerow([])
+                nic = psutil.net_io_counters()
+                nu, nd = nic.bytes_sent - self.nic0.bytes_sent, nic.bytes_recv - self.nic0.bytes_recv
+                w.writerow(["流量总消耗(所有应用合计)", tu, td, tu + td, fmt_size(tu), fmt_size(td), fmt_size(tu + td)])
+                w.writerow(["流量总消耗(整机网卡)", nu, nd, nu + nd, fmt_size(nu), fmt_size(nd), fmt_size(nu + nd)])
                 w.writerow(["统计开始", time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.t0))])
                 w.writerow(["导出时间", time.strftime("%Y-%m-%d %H:%M:%S")])
             messagebox.showinfo("导出成功", f"已保存到:\n{path}", parent=self.root)
